@@ -1,0 +1,224 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+\usepackage{cite}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage[hidelinks]{hyperref}
+\usepackage{xurl}
+\input{results_macros.tex}
+\newcommand{\phat}{\hat p}
+
+\begin{document}
+
+\title{Beyond Clicks: An Explainable AI Framework for E-Commerce Purchase Intent Prediction, Session Abandonment Risk, and Personalized Conversion Optimization}
+
+\author{\IEEEauthorblockN{Samarth Narang, Shyam Sitharrth E, Yash Bansal}
+\IEEEauthorblockA{Goa Institute of Management\\
+Big Data Analytics -- Team 43, Section C\\
+Student IDs: \{B2026146, B2026125, B2026160\}\\
+Email: \{samarth.narang2026b, e.sitharrth2026b, yash.bansal2026b\}@gim.ac.in}}
+
+\maketitle
+
+\begin{abstract}
+Few online store visits end in an order, so a retailer needs to know which visits are worth acting on, and on what grounds. On the UCI Online Shoppers Purchasing Intention data (\NClean{} distinct visits, \PosRate\% buyers) we connect scoring, explanation and prioritisation in one explainable pipeline and say, for every score, at what moment it could exist. Our timing audit labels each input as read when the visit begins, summed from the visit's own pages, or copied from Google Analytics page statistics pooled over an unstated period. On three feature sets we compare four learners, using thresholds picked out-of-fold, isotonic calibration fitted on training data only, bootstrap intervals and TreeSHAP. With all features Gradient Boosting reaches ROC-AUC \AUCFullGB{} [\AUCloFullGB, \AUChiFullGB]; without PageValues \AUCNoPVGB; with own-session navigation only \AUCOwnGB; and with arrival information only \AUCStartGB. A frozen month-blocked forward check lowers every branch further. What we can defend is after-the-fact classification of finished visits; we do not forecast abandonment while a visit is under way. In a what-if analysis with capped, assumed effects, the choice between contacting the likeliest buyers and contacting the ``persuadable middle'', and even whether either beats random contact, turns wholly on how an intervention is assumed to work. The bands there express sampling error for a fixed assumed mechanism rather than any measured uplift, which is why a randomised test is the logical next step.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Explainable AI, purchase intent, e-commerce analytics, feature leakage, probability calibration, SHAP, decision support.
+\end{IEEEkeywords}
+
+\section{Introduction}
+Most people who land on an online store leave with an empty basket. Reaching out to a visitor, whether with a coupon, a live-chat window or help at checkout, costs money and may irritate the shopper, so the retailer has to pick its targets. A learned score can order visits by their chance of buying \cite{sakar2019}, yet an unexplained score is difficult to trust or audit \cite{rudin2019}, and because roughly one visit in six converts, a model that never predicts a purchase already looks 84\% accurate.
+
+Scoring is therefore only our starting point. We study (1) how well finished visits can be sorted into buyers and non-buyers, (2) which inputs drive each score, (3) which visits merit attention first, and (4) what the scores do and do not reveal about the payoff of acting on them. A score can guide an action only if its inputs already exist at that moment, so we add (5): at what point in a visit each score becomes computable. Throughout, ``abandonment'' means a session that \emph{ended} without a purchase, classified after the fact; we do not predict abandonment during a session, and conversion optimisation is examined only as a scenario under stated assumptions.
+
+\textbf{Contributions.} (i) A feature-timing audit recording the arrival source or computation window of every input, with three branches evaluated under one protocol plus a sensitivity branch; (ii) training-only thresholds and isotonic calibration; (iii) intervals for every comparison and a \emph{frozen} forward check; (iv) TreeSHAP for the raw model, kept separate from calibrated tiers; (v) a scenario analysis with bounded assumed effects and a random reference; (vi) one script that regenerates every number, table and figure.
+
+\textbf{Revision summary (V2$\rightarrow$final).} Following the second review, we (a) document arrival availability and computation windows for every retained field (Table~\ref{tab:timing}), add an own-session sensitivity branch, and define the separate outcome a remarketing use would need; (b) bound assumed effects so that $\phat+\Delta p\in[0,1]$ in every scenario and label bootstrap bands as sampling uncertainty conditional on the assumed mechanism; (c) separate raw log-odds SHAP from calibrated-probability tiers and quantify isotonic ties; (d) rerun the forward check as a frozen evaluation and use it to specify a prospective protocol; and (e) narrow the wording to retrospective classification, keeping the registered title and defining its terms in the Introduction.
+
+\section{Related Work}
+\textbf{Clickstream and purchase behaviour.} Navigational patterns separate buyers, browsers and searchers \cite{moe2003}. Our data come from Sakar et al.\ \cite{sakar2019}, who modelled buying intention with multilayer perceptrons, LSTMs and simpler learners and argued for live use. Their live component reads the visit page by page, but the released CSV collapses each visit into one summary record; the timing audit below spells out what that gap implies.
+
+\textbf{Models and explanations.} Tree ensembles, from random forests \cite{breiman2001} to boosted trees \cite{friedman2001,chen2016}, usually do well on spreadsheet-style business records, yet their reasoning is hard to inspect. SHAP \cite{lundberg2017} borrows Shapley values from cooperative game theory to divide one prediction among its inputs; LIME \cite{ribeiro2016} mimics the model near one case with a simple surrogate; and TreeSHAP \cite{lundberg2020} gets exact SHAP values for tree models quickly.
+
+\textbf{Leakage, calibration and uplift.} A model fed with inputs that would not yet exist when it is used looks better offline than it can ever be in practice \cite{kaufman2012}. Reweighting classes or averaging many trees tends to distort predicted probabilities; an isotonic map fitted afterwards is the usual repair \cite{zadrozny2002,niculescu2005}, and expected calibration error (ECE) measures the remaining distance between predicted and observed frequencies \cite{guo2017}. Learning what an action does to each customer calls for randomised or quasi-experimental evidence, the territory of uplift modelling \cite{gutierrez2017}.
+
+\textbf{Positioning.} Earlier studies of this dataset largely stop at accuracy. We add an audit of scoring time, calibrated evaluation with intervals, explanations, and a decision analysis that is explicit about which conclusions hold without experimental data.
+
+\section{Methodology}
+\subsection{Data and Preprocessing}
+Our source is the UCI Online Shoppers Purchasing Intention dataset \cite{uci}. Each of its \NRaw{} rows is one visit from a single year, described by 17 inputs and labelled by \textit{Revenue} (bought or not). No field is blank (\NMissing{} gaps); \NDup{} rows repeat another row exactly and are removed, so \NClean{} visits remain, \NPos{} of them with a purchase (\PosRate\%). Only the logistic model gets z-scored numeric columns, while every model one-hot encodes the categorical columns, integer-coded ones such as browser and region included, inside its own pipeline. A stratified fifth is held out with seed 42, giving \NTrain{} visits for training and \NTest{} for testing; no fitting, calibration or threshold step ever touches the held-out part.
+
+\subsection{Scoring Timestamp, Arrival Availability and Computation Windows}
+Let $t_0$ be the first page request of a session and $t_{end}$ its last. A score is valid for a decision at time $t$ only if every input can be computed from what is observed up to $t$. Table~\ref{tab:timing} records, for every retained field, its source and the window over which it is computed.
+
+\textit{Arrival fields.} Month, Weekend and SpecialDay follow from the date of the first request and a fixed holiday calendar; VisitorType from a first-party cookie; OS and Browser from the user-agent header; Region from IP geolocation; and TrafficType from the referrer or campaign tag of the landing request. These are the analytics tool's session-scoped definitions \cite{sakar2019}; the file gives them as integer codes without a logging specification, so arrival availability is documented rather than verifiable (we take VisitorType as fixed on the first hit, not revised if the visitor signs in later).
+
+\textit{Computation windows.} The three page counts and three durations add up only what happened inside the visit, so they cover exactly $[t_0,t_{end}]$. The remaining navigation fields behave differently. For every page, the analytics tool keeps a bounce rate, an exit rate and a monetary page value pooled over all visitors, and the dataset reports the mean of each across the pages this visit opened \cite{sakar2019}. Which calendar span that pooling used is nowhere recorded; should it overlap the visit or follow it, these inputs import knowledge from beyond the visit. PageValues is also built from completed transactions: it is non-zero in \SharePVpos\% of sessions, and the purchase rate is \RatePVpos\% when it is positive versus \RatePVzero\% when it is zero.
+
+The pooling span cannot be checked, and with no per-page times stored we cannot rebuild any scoring moment between $t_0$ and $t_{end}$ either. We therefore keep three feature sets apart, each tied to its own claim: \textbf{Start} (arrival fields, scored at $t_0$; prospectively valid); \textbf{No-PV} (arrival + navigation, scored at $t_{end}$); and \textbf{Full} (all 17 inputs, scored at $t_{end}$). A sensitivity branch, \textbf{Own} (arrival + own-session counts and durations; GB only), drops the two page rates of unknown window, so every input is either read at arrival or computed from the session itself. A production system would recompute page statistics from a window that ends before $t_0$.
+
+\textit{Outcome.} \textit{Revenue} is the \emph{same-session} outcome, already known at $t_{end}$, so No-PV and Full are retrospective classifiers of completed sessions. Using completed sessions for remarketing would require a different, future outcome, e.g.\ $Y^{R}=1$ if a visitor whose session ended without purchase buys within $H$ days after $t_{end}$, defined on non-purchasing sessions. Its estimation needs visitor identifiers and follow-up data that the public file lacks, so we make no remarketing claim.
+
+\begin{table}[t]
+\centering
+\caption{Feature-timing audit: arrival source or computation window of every retained field and branch membership}
+\label{tab:timing}
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\input{table_timing.tex}
+\end{table}
+
+\begin{table*}[t]
+\centering
+\caption{Held-out results for each learner and feature set, from calibrated scores (bold: top ROC-AUC within a set). CV AUC is the mean $\pm$ s.d.\ across five training folds; brackets hold 95\% bootstrap limits; F1 uses the cut-off chosen out-of-fold.}
+\label{tab:models}
+\footnotesize
+\input{table_models.tex}
+\end{table*}
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{fig_models.png}
+\caption{(a) Average precision on held-out visits by learner and feature set, with 95\% bootstrap bars; the dotted line is a random ranking. (b)--(c) Predicted against observed purchase frequency for GB, uncalibrated and after the training-fitted isotonic step, on No-PV and Full.}
+\label{fig:models}
+\end{figure*}
+
+\subsection{Models, Thresholds and Calibration}
+Four scikit-learn \cite{sklearn} learners are fitted on each main feature set. A class-balanced logistic regression is the transparent reference. A single class-balanced tree stops at five levels and keeps at least 20 visits per leaf. The forest grows 300 trees, keeps at least 3 visits per leaf and rebalances classes within each tree's sample. Gradient Boosting (GB) adds 200 depth-3 trees with step size 0.05, each trained on 80\% of rows. All settings were set once, kept small and never adjusted on held-out data. GB drives the explanations, tiers and scenarios, since TreeSHAP is exact for it and no learner beats it significantly on any feature set.
+
+Every learner's scores then pass through isotonic calibration \cite{zadrozny2002}, cross-fitted inside the training data: the training set is cut into five parts, a copy of the learner is fitted on four and an isotonic map on the remaining one, and predictions average the five resulting pairs. For the yes/no cut-off we create calibrated out-of-fold scores on the training data (five stratified folds, calibration repeated within each), keep the value with the highest F1, and classify the test visits at that fixed value. Reported metrics are ROC-AUC; PR-AUC computed as average precision \cite{saito2015}, for which a random ordering gives \BaseAP{} here; F1; the Brier score; and ECE over ten equal-width bins \cite{guo2017}.
+
+\subsection{Uncertainty and Frozen Forward Check}
+Variation across the five training folds appears as the mean $\pm$ s.d.\ of ROC-AUC, and held-out uncertainty as percentile 95\% limits from \NBoot{} bootstrap draws of the test visits \cite{efron1993}. Since every learner is scored on identical draws, differences between learners or feature sets get paired intervals of their own. As a forward-in-time check, GB is trained on February--October sessions (\NEarly) and evaluated on November--December (\NLate) as a \emph{frozen} model: features, calibration map, F1 threshold (chosen on February--October out-of-fold predictions) and tier cut-offs are fixed before the later months are seen. Month is excluded because its test levels are unseen.
+
+\subsection{Explanations, Tiers and Scenario Analysis}
+\textit{Raw-model explanations.} TreeSHAP \cite{lundberg2020} decomposes the log-odds of the \emph{uncalibrated} GB, fitted once on all training data, as $\operatorname{logit}\, p^{raw}(x)=\phi_0+\sum_j\phi_j(x)$, giving local contributions and a global ranking by mean $|\phi_j|$. These attributions explain the raw model's log-odds, not calibrated probabilities.
+
+\textit{Calibrated tiers.} The calibrated probability puts each visit into one of three bands: High when $\phat$ is at least 0.50, Low when it is under 0.15, and Medium in between. The calibrated model is not an exact monotone transform of the explained model: it averages five differently fitted GBs, and isotonic maps are step functions, so many sessions share the same $\phat$. For this reason we measure how far the two scores agree in order (Spearman), count how many different $\phat$ values occur, check how often both put a visit in the same band, and settle equal $\phat$ values in any ranking with the raw GB score.
+
+\textit{Scenarios.} For a budget of $K$ sessions (\Budget\% of the test set) we compare Strategy A (top-$K$ by $\phat_i$), Strategy B (top-$K$ by $\phat_i(1-\phat_i)$, the ``persuadable middle'') and random targeting. The net value of contacting a set $S$ is
+\begin{equation}
+\mathrm{Net}(S)=\textstyle\sum_{i\in S}\left(\Delta p_i V-c\right),
+\label{eq:net}
+\end{equation}
+with assumed order value $V=\$\OrderValue$ and cost $c$. The gain $\Delta p_i$ is not observed: the data contain no interventions, so no uplift can be measured. We assume
+\begin{equation}
+\Delta p_i=\min\{\tau[(1-w)(1-\phat_i)+w\,\phat_i],\;1-\phat_i\},\quad 0\le\tau\le1,
+\label{eq:dp}
+\end{equation}
+with $\tau=\TauVal$, where $w=0$ is a headroom mechanism (effects largest for unlikely buyers) and $w=1$ a proportional one (effects scale with existing intent). Since $\phat_i\in[0,1]$, (\ref{eq:dp}) gives $\Delta p_i\ge0$ and $\phat_i+\Delta p_i\le1$ for every session, mechanism and cost; the code asserts this for all $w$ on a grid and $\tau\in\{0.05,\dots,1\}$. The cap binds only through the proportional part; at $w=1$ it binds when $\phat_i>1/(1+\tau)=\CapThresh$. Because A and B contact the same number of sessions, cost cancels in $\mathrm{Net}(B)-\mathrm{Net}(A)$, and wherever the cap is slack that difference is proportional to $\tau$, so its sign does not depend on $\tau$. Calibrated $\phat_i$ keep $\Delta p_i$ on a probability scale. Bootstrap intervals for $\mathrm{Net}(B)-\mathrm{Net}(A)$ resample test sessions with $\tau$, $w$, $V$ and $c$ held fixed: they measure sampling uncertainty \emph{conditional on the assumed mechanism}, not uncertainty about the mechanism.
+
+\section{Results}
+\begin{table}[t]
+\centering
+\caption{Held-out visits banded by calibrated GB probability; ``Captured'' gives each band's portion of every purchase in the test set.}
+\label{tab:tiers}
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\input{table_tiers.tex}
+\end{table}
+\begin{table}[t]
+\centering
+\caption{What-if net value for every 1,000 held-out visits (calibrated GB; contact cost \$\CostVal, contacts limited to \Budget\% of visits, $\tau=\TauVal$, order value \$\OrderValue, effects capped as in (\ref{eq:dp})). Purely hypothetical, since no uplift is observed; brackets show sampling error for the stated mechanism only.}
+\label{tab:scen}
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{llrrrc}
+\toprule
+Branch & Mechanism & A & B & Random & B$-$A [95\% CI] \\
+\midrule
+Full & Headroom & \NetAHFull & \NetBHFull & \NetRHFull & \DNetHFull{} [\DNetloHFull, \DNethiHFull] \\
+ & Proportional & \NetAPFull & \NetBPFull & \NetRPFull & \DNetPFull{} [\DNetloPFull, \DNethiPFull] \\
+No-PV & Headroom & \NetAHNoPV & \NetBHNoPV & \NetRHNoPV & same sessions \\
+ & Proportional & \NetAPNoPV & \NetBPNoPV & \NetRPNoPV & same sessions \\
+Start & Headroom & \NetAHStart & \NetBHStart & \NetRHStart & \DNetHStart{} [\DNetloHStart, \DNethiHStart] \\
+ & Proportional & \NetAPStart & \NetBPStart & \NetRPStart & \DNetPStart{} [\DNetloPStart, \DNethiPStart] \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Exploratory Analysis}
+A purchase closed \NPos{} of the \NClean{} visits (\PosRate\%). First-time visitors bought more often than returning ones (\RateNew\% against \RateRet\%), November was the strongest month (\RateNov\%), and the split by PageValues was stark (\RatePVpos\% when positive, \RatePVzero\% when zero).
+
+\subsection{Model Comparison Across Branches}
+Held-out results with 95\% limits are in Table~\ref{tab:models} and Fig.~\ref{fig:models}a. \textit{Full:} GB attains ROC-AUC \AUCFullGB{} and PR-AUC \APFullGB. It beats Logistic Regression by \DGBvsLRFULLAUC{} AUC [\DloGBvsLRFULLAUC, \DhiGBvsLRFULLAUC] and \DGBvsLRFULLAP{} PR-AUC [\DloGBvsLRFULLAP, \DhiGBvsLRFULLAP], but its edge over the Random Forest is small (\DGBvsRFFULLAUC{} AUC [\DloGBvsRFFULLAUC, \DhiGBvsRFFULLAUC]; PR-AUC interval [\DloGBvsRFFULLAP, \DhiGBvsRFFULLAP] includes zero). At the out-of-fold threshold (\ThrFullGB) GB gives precision \PrecFullGB, recall \RecFullGB{} and F1 \FFullGB{} (TP=\TPFullGB, FP=\FPFullGB, FN=\FNFullGB, TN=\TNFullGB).
+
+\textit{No-PV:} removing PageValues lowers GB ROC-AUC by \DFULLvsNOPVGBAUC{} [\DloFULLvsNOPVGBAUC, \DhiFULLvsNOPVGBAUC] and PR-AUC by \DFULLvsNOPVGBAP{} [\DloFULLvsNOPVGBAP, \DhiFULLvsNOPVGBAP] to \AUCNoPVGB{} and \APNoPVGB. Random Forest and GB are statistically tied (GB$-$RF \DGBvsRFNOPVAUC{} [\DloGBvsRFNOPVAUC, \DhiGBvsRFNOPVAUC]), and GB beats Logistic Regression by \DGBvsLRNOPVAUC{} [\DloGBvsLRNOPVAUC, \DhiGBvsLRNOPVAUC]. GB's F1 is \FNoPVGB{} (precision \PrecNoPVGB, recall \RecNoPVGB).
+\textit{Own (sensitivity):} dropping BounceRates and ExitRates gives GB ROC-AUC \AUCOwnGB{} [\AUCloOwnGB, \AUChiOwnGB] and PR-AUC \APOwnGB, i.e.\ \DNOPVvsOWNGBAUC{} AUC [\DloNOPVvsOWNGBAUC, \DhiNOPVvsOWNGBAUC] below No-PV and \DOWNvsSTARTGBAUC{} [\DloOWNvsSTARTGBAUC, \DhiOWNvsSTARTGBAUC] above Start. The two page rates of unknown window thus add a small but non-zero amount; most of No-PV's gain over Start comes from the session's own page counts and dwell times, whose window is fully known.
+\textit{Start:} with only arrival information, all models reach ROC-AUC $\approx$0.69--0.70 and PR-AUC $\approx$0.26--0.28, clearly above the \BaseAP{} chance level but far below the end-of-session branches; navigation adds \DNOPVvsSTARTGBAUC{} AUC [\DloNOPVvsSTARTGBAUC, \DhiNOPVvsSTARTGBAUC] for GB. The five-fold CV means agree with the test estimates within about one interval width.
+
+\textit{Calibration.} The class-weighted models produce strongly inflated probabilities: raw ECE is \ECErawFullLR{} (LR), \ECErawFullDT{} (DT) and \ECErawFullRF{} (RF) on the Full branch, falling to \ECEFullLR, \ECEFullDT{} and \ECEFullRF{} after calibration, with Brier scores improving accordingly (e.g., LR \BrierrawFullLR$\rightarrow$\BrierFullLR). GB is already close to calibrated (ECE \ECErawFullGB$\rightarrow$\ECEFullGB; Fig.~\ref{fig:models}b--c), so calibration matters most when probabilities are used as quantities, as in (\ref{eq:net}).
+
+\textit{Frozen forward check.} Trained on February--October and applied unchanged to November--December, GB reaches ROC-AUC \TAUCFull{} (Full), \TAUCNoPV{} (No-PV) and \TAUCStart{} (Start). Calibration degrades under this shift (ECE \TECEFull, \TECENoPV, \TECEStart): the frozen models predict mean purchase rates of \TMeanPredFull--\TMeanPredNoPV\%, while \TObsFull\% of later sessions buy (\RateEarly\% in February--October). At the frozen threshold, Full F1 falls from \TFoneEarlyFull{} (out-of-fold, February--October) to \TFoneFull, and top-20\% capture is \TCapFull\% (Full), \TCapNoPV\% (No-PV) and \TCapStart\% (Start), below the in-period values. No-PV and Start F1 rise (\TFoneEarlyNoPV$\rightarrow$\TFoneNoPV; \TFoneEarlyStart$\rightarrow$\TFoneStart) only because a higher base rate raises precision at a fixed threshold, not because ranking improves.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{fig_shap.png}
+\caption{TreeSHAP of the \emph{raw}, uncalibrated GB on the log-odds scale. (a) Full and (b) No-PV: average absolute contribution per input. (c) One No-PV test visit of middling probability; its panel title shows both the raw and the calibrated probability, and only the latter sets its band.}
+\label{fig:shap}
+\end{figure*}
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{fig_strategy.png}
+\caption{What-if analysis with \emph{assumed} effects capped by (\ref{eq:dp}). (a) Full features: net value for every 1,000 visits as contact cost rises, for A, B and random picking (solid lines headroom, dashed proportional). (b) Gap Net(B)$-$Net(A) as the mechanism shifts from headroom ($w=0$) to proportional ($w=1$); shaded 95\% bootstrap bands show sampling error for each fixed mechanism and say nothing about which mechanism is true.}
+\label{fig:strategy}
+\end{figure*}
+
+\subsection{Explaining Predictions}
+Fig.~\ref{fig:shap}a--b compares global TreeSHAP importance of the raw GB. In the Full model, \TopAFull{} dominates, followed by \TopBFull, \TopCFull{} and \TopDFull. Without it, the model spreads its reliance over \TopANoPV, \TopBNoPV, \TopCNoPV, \TopDNoPV{} and \TopENoPV, i.e.\ behavioural signals that a business can observe. Fig.~\ref{fig:shap}c decomposes one No-PV session: red bars push the raw log-odds towards purchase and blue bars away. They sum to the raw log-odds (\LocalLogit, i.e.\ $p^{raw}=\LocalPraw$) relative to the base value \LocalBase; the same session's calibrated probability, used for its tier, is \LocalPcal. The Start model relies mainly on \TopAStart{} and traffic-source and device indicators. These attributions describe what the raw models use, not causal effects of behaviour.
+
+\textit{Raw versus calibrated.} The calibrated GB takes only \NDistinctFull{} (Full), \NDistinctNoPV{} (No-PV) and \NDistinctStart{} (Start) distinct values on the \NTest{} test sessions, and \TiedShareFull\%, \TiedShareNoPV\% and \TiedShareStart\% of sessions share their value with at least one other. Rank agreement with the explained raw model is nonetheless high (Spearman $\rho=$ \RhoFull, \RhoNoPV, \RhoStart), and \TierAgreeFull\%, \TierAgreeNoPV\% and \TierAgreeStart\% of sessions fall in the same tier whether raw or calibrated probabilities are used. Global SHAP rankings therefore describe the ordering behind the tiers closely but not exactly; a local attribution explains a session's raw log-odds, and its calibrated tier can differ when it lies near a cut-off.
+
+\subsection{Session Prioritisation}
+Table~\ref{tab:tiers} shows tiers built from calibrated GB probabilities. With all features, the High tier holds \ShareHighFull\% of sessions with an observed purchase rate of \RateHighFull\% and captures \CapHighFull\% of buyers, while the Low tier (\ShareLowFull\% of sessions) buys at \RateLowFull\%. Without PageValues the calibrated scores are compressed: only \ShareHighNoPV\% of sessions exceed 0.5, and most buyers (\CapMediumNoPV\%) sit in a broad Medium tier with a purchase rate of \RateMediumNoPV\%. At the \Budget\% budget, the top-ranked sessions contain \CapTopFull\% of buyers (Full), \CapTopNoPV\% (No-PV) and \CapTopStart\% (Start), against 20\% for random selection. Only the Start branch has a tie at the budget cut (\TieCutStart{} sessions share the cut-off score); breaking it at random instead of by the raw score moves Start capture within \CapTopRandLoStart--\CapTopRandHiStart\% and leaves Full and No-PV unchanged. Tier rates fall monotonically in every branch, so the rankings are informative, but without PageValues the model identifies more-likely rather than near-certain buyers.
+
+\subsection{Scenario-Based Business Evaluation (Assumed Effects)}
+Table~\ref{tab:scen} and Fig.~\ref{fig:strategy} report net value per 1,000 sessions at $c=\$\CostVal$. All effects satisfy the bound (\ref{eq:dp}); the cap binds for \CapBindFull\% of Full-branch sessions under the proportional mechanism (maximum $\phat=\PMaxFull$) and for none in No-PV or Start. On the Full branch, Strategy B beats A under the headroom mechanism (difference \DNetHFull, 95\% CI [\DNetloHFull, \DNethiHFull]), and A beats B under the proportional mechanism (\DNetPFull{} [\DNetloPFull, \DNethiPFull]). Both intervals exclude zero, so, \emph{given} each mechanism, the reversal is not sampling noise; the intervals say nothing about which mechanism holds. The preference switches at $w^*\approx\WstarFull$ (Fig.~\ref{fig:strategy}b). On the No-PV and Start branches, A and B select the same or nearly the same sessions (overlap \OverlapNoPV\% and \OverlapStart\%), because almost no calibrated probability exceeds 0.5, so $\phat(1-\phat)$ ranks sessions as $\phat$ does.
+
+Comparing with random contact is the decisive test. If effects follow headroom, picking visits at random earns the most (\NetRHFull{} against \NetBHFull{} for B), since that mechanism pays off on people who were unlikely to buy anyway; a weaker model can then even look better (\NetAHNoPV{} for No-PV against \NetAHFull{} for Full, both under A). If effects are proportional, score-based picking beats random contact by a wide margin (\NetAPFull{} against \NetRPFull). So the exercise neither ranks the models nor proves that acting on scores pays; its one firm message is that the verdict hinges on an intervention mechanism that has yet to be measured.
+
+\section{Discussion}
+\textbf{What is validated.} The supported claim is a calibrated, explainable \emph{retrospective} classifier of completed sessions: with all features, scores rank sessions well (ROC-AUC \AUCFullGB) and calibrated probabilities match observed rates (ECE \ECEFullGB). PageValues accounts for most of that performance (PR-AUC \APFullGB{} vs.\ \APNoPVGB{} without it). Because it is built from transaction-linked page values over an undocumented window and observed only at $t_{end}$, the Full model marks a ceiling on performance rather than something that could score visits live. Start is the one feature set usable at the beginning of a visit, and it orders visits only moderately well (AUC \AUCStartGB; its top fifth holds \CapTopStart\% of buyers). It does not measure in-session abandonment risk or the effect of any conversion action.
+
+\textbf{From forward check to prospective evaluation.} Once the traffic mix changes, the frozen models lose both ordering power and calibration, although nothing leaks across the time split. Any claim about deployment should therefore wait for a frozen prospective trial: (1) fix how features are built at a stated point (say, after the third page), with page statistics drawn only from data before $t_0$; (2) lock the model, calibration map, cut-off and bands on a set date; (3) register the metrics in advance (ROC-AUC, PR-AUC, ECE, buyers caught within a fixed budget) together with a recalibration timetable; (4) score the next months with no refitting; and (5) withhold contact from a random subset during that period, so that $\Delta p$ is observed instead of assumed.
+
+\textbf{Business relevance.} Ranking by score still concentrates buyers (\CapTopNoPV\% in the top 20\% without PageValues); explanations point to testable actions (e.g., checkout help for engaged sessions with high exit rates); calibration makes probabilities usable as quantities; and the scenario analysis turns an apparent recommendation into an experimental question: is the effect closer to headroom or proportional?
+
+\textbf{Limitations.} (1) Without experiments, SHAP values show what the raw model leans on, never cause and effect. (2) Per-page times are missing and the pooling span of BounceRates, ExitRates and PageValues is unknown; the Own set narrows this doubt without removing it. (3) That context fields exist on arrival rests on the analytics tool's definitions, not on logs we could inspect. (4) The data cover a single shop over one year with January and April absent, and the forward check shows how seasonal shifts bite. (5) Settings were fixed and only one train/test split was drawn, softened by fold spread and bootstrap limits. (6) Order value, contact cost and effect size are invented for illustration.
+
+\textbf{Future work.} Logging individual page events would let scores be tested at fixed points within a visit; gathering the later-purchase outcome $Y^R$ would make remarketing testable; and a frozen prospective trial with a random holdout would supply the data that uplift models \cite{gutierrez2017} need.
+
+\section{Reproducibility}
+Everything needed to rebuild this study is public at \url{https://github.com/shyamsidhu/AMLBT-Team-43C}, viewable and clonable with no login: the original UCI CSV (SHA-256 begins \texttt{\DataSHA}), \texttt{pipeline.py}, version-pinned \texttt{requirements.txt}, a README and this paper's LaTeX. After cloning, install the pinned packages (\texttt{pip install -r requirements.txt}) and execute \texttt{python pipeline.py online\_shoppers\_intention.csv}. With seed 42 the script cleans the data, builds every feature set from the timing dictionary behind Table~\ref{tab:timing}, checks the effect caps of (\ref{eq:dp}), and emits each figure, table and LaTeX macro of this paper plus \texttt{results.json} and \texttt{environment.txt}. Our run took roughly \RunMin{} minutes on two CPU cores under Python \PyVer, with Matplotlib \MplVer, NumPy \NpVer, pandas \PdVer, SHAP \ShapVer{} and scikit-learn \SkVer. No figure quoted here was keyed in manually; each one comes from a macro the script writes.
+
+\subsection{AI Use Declaration}
+Claude (Anthropic), an AI assistant, supported this project in three rounds. On the code side it drafted parts of \texttt{pipeline.py}: the first modelling and plotting code (V1); the feature-set loop, nested calibration, bootstrap and scenario routines (V2); and, for this version, the own-session sensitivity set, effect-cap checks, raw-versus-calibrated diagnostics and frozen forward check. On the writing side it helped reorganise the paper, rebuild the LaTeX source and rephrase text after each review. The research questions, the dataset choice and the study design come from the team, which also ran the pipeline, compared every reported figure with its output, reviewed the code, and edited and signed off the final text. Apart from the executed code, no AI produced or changed any result.
+
+\section{Conclusion}
+This paper set out an explainable approach to classifying online store visits that is explicit about when each score could be produced and over what span each input is built. Calibrated Gradient Boosting classifies completed sessions well (ROC-AUC \AUCFullGB), mostly through the outcome-proximal PageValues; without it performance is \AUCNoPVGB, with own-session navigation \AUCOwnGB, and with arrival information \AUCStartGB, and a frozen forward check lowers each further. With effects kept inside valid probabilities, the what-if analysis finds that both the better targeting rule and the case for targeting at all rest on how interventions work. What should come next is a frozen prospective trial on page-level data with a random holdout.
+
+\begin{thebibliography}{99}
+\bibitem{sakar2019} C. O. Sakar, S. O. Polat, M. Katircioglu, and Y. Kastro, ``Real-time prediction of online shoppers' purchasing intention using multilayer perceptron and LSTM recurrent neural networks,'' \textit{Neural Computing and Applications}, vol. 31, no. 10, pp. 6893--6908, 2019.
+\bibitem{rudin2019} C. Rudin, ``Stop explaining black box machine learning models for high stakes decisions and use interpretable models instead,'' \textit{Nature Machine Intelligence}, vol. 1, no. 5, pp. 206--215, 2019.
+\bibitem{moe2003} W. W. Moe, ``Buying, searching, or browsing: Differentiating between online shoppers using in-store navigational clickstream,'' \textit{J. Consumer Psychology}, vol. 13, no. 1--2, pp. 29--39, 2003.
+\bibitem{breiman2001} L. Breiman, ``Random forests,'' \textit{Machine Learning}, vol. 45, no. 1, pp. 5--32, 2001.
+\bibitem{friedman2001} J. H. Friedman, ``Greedy function approximation: A gradient boosting machine,'' \textit{Annals of Statistics}, vol. 29, no. 5, pp. 1189--1232, 2001.
+\bibitem{chen2016} T. Chen and C. Guestrin, ``XGBoost: A scalable tree boosting system,'' in \textit{Proc. 22nd ACM SIGKDD Int. Conf. Knowledge Discovery and Data Mining}, 2016, pp. 785--794.
+\bibitem{lundberg2017} S. M. Lundberg and S.-I. Lee, ``A unified approach to interpreting model predictions,'' in \textit{Advances in Neural Information Processing Systems}, vol. 30, 2017.
+\bibitem{ribeiro2016} M. T. Ribeiro, S. Singh, and C. Guestrin, ```Why should I trust you?': Explaining the predictions of any classifier,'' in \textit{Proc. 22nd ACM SIGKDD Int. Conf. Knowledge Discovery and Data Mining}, 2016, pp. 1135--1144.
+\bibitem{lundberg2020} S. M. Lundberg \textit{et al.}, ``From local explanations to global understanding with explainable AI for trees,'' \textit{Nature Machine Intelligence}, vol. 2, no. 1, pp. 56--67, 2020.
+\bibitem{kaufman2012} S. Kaufman, S. Rosset, C. Perlich, and O. Stitelman, ``Leakage in data mining: Formulation, detection, and avoidance,'' \textit{ACM Trans. Knowledge Discovery from Data}, vol. 6, no. 4, art. 15, 2012.
+\bibitem{zadrozny2002} B. Zadrozny and C. Elkan, ``Transforming classifier scores into accurate multiclass probability estimates,'' in \textit{Proc. 8th ACM SIGKDD Int. Conf. Knowledge Discovery and Data Mining}, 2002, pp. 694--699.
+\bibitem{niculescu2005} A. Niculescu-Mizil and R. Caruana, ``Predicting good probabilities with supervised learning,'' in \textit{Proc. 22nd Int. Conf. Machine Learning (ICML)}, 2005, pp. 625--632.
+\bibitem{guo2017} C. Guo, G. Pleiss, Y. Sun, and K. Q. Weinberger, ``On calibration of modern neural networks,'' in \textit{Proc. 34th Int. Conf. Machine Learning (ICML)}, 2017, pp. 1321--1330.
+\bibitem{gutierrez2017} P. Guti\'errez and J.-Y. G\'erardy, ``Causal inference and uplift modelling: A review of the literature,'' in \textit{Proc. Int. Conf. Predictive Applications and APIs}, PMLR vol. 67, 2017, pp. 1--13.
+\bibitem{uci} C. O. Sakar and Y. Kastro, ``Online Shoppers Purchasing Intention Dataset,'' UCI Machine Learning Repository, 2018. [Online]. Available: \url{https://archive.ics.uci.edu/dataset/468/online+shoppers+purchasing+intention+dataset}
+\bibitem{sklearn} F. Pedregosa \textit{et al.}, ``Scikit-learn: Machine learning in Python,'' \textit{J. Machine Learning Research}, vol. 12, pp. 2825--2830, 2011.
+\bibitem{saito2015} T. Saito and M. Rehmsmeier, ``The precision-recall plot is more informative than the ROC plot when evaluating binary classifiers on imbalanced datasets,'' \textit{PLoS ONE}, vol. 10, no. 3, e0118432, 2015.
+\bibitem{efron1993} B. Efron and R. J. Tibshirani, \textit{An Introduction to the Bootstrap}. New York, NY, USA: Chapman \& Hall, 1993.
+\end{thebibliography}
+
+\end{document}
